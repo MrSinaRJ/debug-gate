@@ -1,5 +1,10 @@
 # DebugGate
 
+[![CI](https://github.com/MrSinaRJ/debug-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/MrSinaRJ/debug-gate/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/MrSinaRJ/debug-gate)](https://github.com/MrSinaRJ/debug-gate/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-informational)](https://github.com/MrSinaRJ/debug-gate/releases)
+
 A lightweight macOS 13+ menu-bar app (`LSUIElement = true`, no Dock icon) that safely auto-approves Chromium's **"Allow remote debugging?"** dialog **only** when a user-approved application or CLI tool is active.
 
 > **Why this exists & how it was built:**
@@ -141,6 +146,11 @@ Build an open-source macOS menu-bar application in Swift (SwiftUI + AppKit, macO
 ````
 
 </details>
+
+## Contributing & Security
+
+- Contributions and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+- To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 

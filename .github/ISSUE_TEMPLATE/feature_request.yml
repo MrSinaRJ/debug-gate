@@ -1,0 +1,26 @@
+name: Feature / Security Proposal
+description: Suggest a security hardening improvement, new browser/tool preset, or feature
+title: "[Proposal]: "
+labels: ["triage", "enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Security Gap
+      description: What limitation, workflow friction, or security edge does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Change
+      description: Describe the behavior, UI, or macOS API approach you propose.
+    validations:
+      required: true
+
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Trade-offs & Alternatives Considered
+      description: Note any macOS permission requirements, compatibility impacts, or simpler alternatives.
