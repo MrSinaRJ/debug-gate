@@ -13,7 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class SettingsWindowController {
     private var window: NSWindow?
 
-    func show(store: AppStore) {
+    func show(store: AppStore, tab: SettingsTab = .general) {
+        store.selectedSettingsTab = tab
         if let window {
             window.makeKeyAndOrderFront(nil)
             activateApp()
@@ -23,7 +24,9 @@ final class SettingsWindowController {
         let hosting = NSHostingController(rootView: SettingsView(store: store))
         let window = NSWindow(contentViewController: hosting)
         window.title = "DebugGate Settings"
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.minSize = NSSize(width: 640, height: 500)
+        window.setContentSize(NSSize(width: 720, height: 560))
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
@@ -49,8 +52,8 @@ struct DebugGateApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarView(store: store) {
-                settingsController.show(store: store)
+            MenuBarView(store: store) { tab in
+                settingsController.show(store: store, tab: tab)
             }
         } label: {
             Image(systemName: store.statusIconName)

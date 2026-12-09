@@ -241,4 +241,62 @@ final class DebugGateTests: XCTestCase {
         let sig = ProcessInspector.inspectCodeSignature(pid: getpid())
         XCTAssertNotNil(sig)
     }
+
+    @MainActor
+    func testPermanentJSONLLogPersistenceAndMigration() throws {
+        let suiteName = "DebugGateTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DebugGateLogTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let logURL = tempDir.appendingPathComponent("approval-log.jsonl")
+
+        // Seed legacy UserDefaults log entry (newest-first)
+        let legacyOlder = ApprovalLogEntry(
+            timestamp: Date(timeIntervalSince1970: 1_000),
+            browserName: "Google Chrome",
+            matchedApp: "Antigravity",
+            detail: "Legacy 1",
+            action: .approved
+        )
+        let legacyNewer = ApprovalLogEntry(
+            timestamp: Date(timeIntervalSince1970: 2_000),
+            browserName: "Brave",
+            matchedApp: "Cursor",
+            detail: "Legacy 2",
+            action: .approved
+        )
+        let legacyData = try JSONEncoder().encode([legacyNewer, legacyOlder])
+        defaults.set(legacyData, forKey: "DebugGate.logs.v1")
+
+        let store1 = AppStore(defaults: defaults, logFileURL: logURL, startWatcher: false)
+        XCTAssertEqual(store1.logs.map(\.detail), ["Legacy 2", "Legacy 1"])
+        XCTAssertNil(defaults.data(forKey: "DebugGate.logs.v1"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logURL.path))
+
+        // Append 120 new entries (>100 cap) and verify all 122 reload newest-first
+        for i in 1...120 {
+            store1.appendLog(
+                ApprovalLogEntry(
+                    timestamp: Date(timeIntervalSince1970: Double(3_000 + i)),
+                    browserName: "Google Chrome",
+                    matchedApp: "Client \(i)",
+                    detail: "Detail \(i)",
+                    action: i % 5 == 0 ? .skippedNoApprovedApp : .approved
+                )
+            )
+        }
+        XCTAssertEqual(store1.logs.count, 122)
+
+        let store2 = AppStore(defaults: defaults, logFileURL: logURL, startWatcher: false)
+        XCTAssertEqual(store2.logs.count, 122)
+        XCTAssertEqual(store2.logs.first?.matchedApp, "Client 120")
+        XCTAssertEqual(store2.logs.last?.detail, "Legacy 1")
+
+        store2.clearLogs()
+        XCTAssertTrue(store2.logs.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: logURL.path))
+    }
 }

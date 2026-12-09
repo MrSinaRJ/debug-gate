@@ -3,9 +3,9 @@ import SwiftUI
 
 public struct MenuBarView: View {
     @ObservedObject private var store: AppStore
-    private let openSettings: () -> Void
+    private let openSettings: (SettingsTab) -> Void
 
-    public init(store: AppStore, openSettings: @escaping () -> Void) {
+    public init(store: AppStore, openSettings: @escaping (SettingsTab) -> Void) {
         self.store = store
         self.openSettings = openSettings
     }
@@ -150,12 +150,11 @@ public struct MenuBarView: View {
                 Text("Recent Approvals")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Button("Clear Log") {
-                    store.clearLogs()
+                Button(store.logs.isEmpty ? "Open Logs" : "View All (\(store.logs.count))") {
+                    openSettings(.logs)
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
-                .disabled(store.logs.isEmpty)
             }
 
             if store.logs.isEmpty {
@@ -163,16 +162,13 @@ public struct MenuBarView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 18)
+                    .padding(.vertical, 14)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(store.logs) { entry in
-                            logRow(entry)
-                        }
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(store.logs.prefix(3)) { entry in
+                        logRow(entry)
                     }
                 }
-                .frame(maxHeight: 200)
             }
         }
     }
@@ -201,16 +197,17 @@ public struct MenuBarView: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 4) {
-                Text("Client: \(entry.matchedApp)")
+            Text("Client: \(entry.matchedApp)")
+                .font(.caption2)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            if let detail = entry.detail, !detail.isEmpty {
+                Text(detail)
                     .font(.caption2)
-                    .foregroundStyle(.primary)
-                if let detail = entry.detail, !detail.isEmpty {
-                    Text("• \(detail)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(7)
@@ -220,7 +217,7 @@ public struct MenuBarView: View {
     private var footerSection: some View {
         HStack {
             Button("Settings...") {
-                openSettings()
+                openSettings(.general)
             }
             .keyboardShortcut(",", modifiers: .command)
 

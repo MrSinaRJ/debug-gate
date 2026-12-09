@@ -3,32 +3,50 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public struct SettingsView: View {
+    private enum LogFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case approved = "Allowed"
+        case skipped = "Skipped"
+        var id: String { rawValue }
+    }
+
     @ObservedObject private var store: AppStore
     @State private var showingAddCLISheet = false
+    @State private var logSearch = ""
+    @State private var logFilter: LogFilter = .all
 
     public init(store: AppStore) {
         self.store = store
     }
 
     public var body: some View {
-        TabView {
+        TabView(selection: $store.selectedSettingsTab) {
             generalTab
                 .tabItem {
                     Label("General", systemImage: "gearshape")
                 }
+                .tag(SettingsTab.general)
 
             approvedAppsTab
                 .tabItem {
                     Label("Approved Apps", systemImage: "checkmark.shield")
                 }
+                .tag(SettingsTab.approvedApps)
 
             browsersTab
                 .tabItem {
                     Label("Browsers", systemImage: "globe")
                 }
+                .tag(SettingsTab.browsers)
+
+            logsTab
+                .tabItem {
+                    Label("Logs", systemImage: "list.bullet.rectangle")
+                }
+                .tag(SettingsTab.logs)
         }
         .padding(16)
-        .frame(width: 580, height: 470)
+        .frame(minWidth: 640, idealWidth: 720, minHeight: 500, idealHeight: 560)
         .sheet(isPresented: $showingAddCLISheet) {
             AddCLIToolSheet { name, processName, argPattern, expiresAfter in
                 store.addCLITool(
@@ -270,6 +288,124 @@ public struct SettingsView: View {
                 }
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
+        }
+        .padding(.top, 8)
+    }
+
+    // MARK: - Logs Tab
+
+    private var filteredLogs: [ApprovalLogEntry] {
+        let query = logSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.logs.filter { entry in
+            switch logFilter {
+            case .all: break
+            case .approved: if entry.action != .approved { return false }
+            case .skipped: if entry.action != .skippedNoApprovedApp { return false }
+            }
+            guard !query.isEmpty else { return true }
+            return entry.browserName.localizedCaseInsensitiveContains(query)
+                || entry.matchedApp.localizedCaseInsensitiveContains(query)
+                || (entry.detail?.localizedCaseInsensitiveContains(query) ?? false)
+        }
+    }
+
+    private var logsTab: some View {
+        let entries = filteredLogs
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                TextField("Search browser, client, or details...", text: $logSearch)
+                    .textFieldStyle(.roundedBorder)
+
+                Picker("Filter", selection: $logFilter) {
+                    ForEach(LogFilter.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 210)
+            }
+
+            if entries.isEmpty {
+                VStack(spacing: 6) {
+                    Spacer()
+                    Text(store.logs.isEmpty ? "No remote debugging prompts recorded yet." : "No log entries match your filter.")
+                        .foregroundStyle(.secondary)
+                    Text(store.logFileURL.path)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(entry.browserName)
+                                    .font(.body.weight(.semibold))
+
+                                Text(entry.action.label)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        (entry.action == .approved ? Color.green : Color.orange).opacity(0.15),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(entry.action == .approved ? .green : .orange)
+
+                                Spacer()
+
+                                Text(entry.timestamp.formatted(date: .abbreviated, time: .standard))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+
+                            Text("Client: \(entry.matchedApp)")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+
+                            if let detail = entry.detail, !detail.isEmpty {
+                                Text(detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+                .listStyle(.inset(alternatesRowBackgrounds: true))
+            }
+
+            HStack(spacing: 10) {
+                Text("\(entries.count) of \(store.logs.count) entries")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button("Copy") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(store.formattedLogsText(entries: entries), forType: .string)
+                }
+                .disabled(entries.isEmpty)
+
+                Button("Reveal File") {
+                    store.revealLogFile()
+                }
+
+                Button("Clear Log", role: .destructive) {
+                    store.clearLogs()
+                }
+                .disabled(store.logs.isEmpty)
+            }
         }
         .padding(.top, 8)
     }

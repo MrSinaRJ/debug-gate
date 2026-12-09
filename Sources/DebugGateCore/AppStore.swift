@@ -4,6 +4,13 @@ import Foundation
 import ServiceManagement
 import UserNotifications
 
+public enum SettingsTab: Hashable, Sendable {
+    case general
+    case approvedApps
+    case browsers
+    case logs
+}
+
 @MainActor
 public final class AppStore: ObservableObject {
     private enum StorageKey {
@@ -29,16 +36,23 @@ public final class AppStore: ObservableObject {
     @Published public private(set) var isAccessibilityTrusted: Bool
     @Published public private(set) var launchAtLogin: Bool
     @Published public var launchAtLoginError: String?
+    @Published public var selectedSettingsTab: SettingsTab = .general
 
+    public let logFileURL: URL
     private let defaults: UserDefaults
     private var watcher: AccessibilityWatcher?
     private var trustPollTimer: Timer?
     private var activeObserver: NSObjectProtocol?
 
-    public init(defaults: UserDefaults = .standard, startWatcher: Bool = true) {
+    public init(
+        defaults: UserDefaults = .standard,
+        logFileURL: URL? = nil,
+        startWatcher: Bool = true
+    ) {
         self.defaults = defaults
+        self.logFileURL = logFileURL ?? Self.defaultLogFileURL()
         self.config = Self.loadConfig(from: defaults)
-        self.logs = Self.loadLogs(from: defaults)
+        self.logs = Self.loadLogs(from: self.logFileURL, legacyDefaults: defaults)
         self.isAccessibilityTrusted = AccessibilityWatcher.isTrusted(prompt: false)
         self.launchAtLogin = Self.readLaunchAtLoginStatus()
 
@@ -223,17 +237,38 @@ public final class AppStore: ObservableObject {
 
     public func clearLogs() {
         logs.removeAll()
+        try? FileManager.default.removeItem(at: logFileURL)
         defaults.removeObject(forKey: StorageKey.logs)
+    }
+
+    public func formattedLogsText(entries: [ApprovalLogEntry]) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return entries.map { entry in
+            let ts = formatter.string(from: entry.timestamp)
+            let detail = entry.detail.map { " | \($0)" } ?? ""
+            return "[\(ts)] [\(entry.action.label)] \(entry.browserName) | Client: \(entry.matchedApp)\(detail)"
+        }.joined(separator: "\n")
+    }
+
+    public func revealLogFile() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: logFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: logFileURL.path) {
+            fm.createFile(atPath: logFileURL.path, contents: nil)
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
+    }
+
+    func appendLog(_ entry: ApprovalLogEntry) {
+        logs.insert(entry, at: 0)
+        Self.appendLogLine(entry, to: logFileURL)
     }
 
     // MARK: - Private Helpers
 
     private func recordEvent(_ entry: ApprovalLogEntry) {
-        logs.insert(entry, at: 0)
-        if logs.count > 100 {
-            logs.removeLast(logs.count - 100)
-        }
-        saveLogs()
+        appendLog(entry)
 
         if entry.action == .approved && config.notificationsEnabled {
             sendNotification(for: entry)
@@ -307,17 +342,61 @@ public final class AppStore: ObservableObject {
         }
     }
 
-    private static func loadLogs(from defaults: UserDefaults) -> [ApprovalLogEntry] {
-        guard let data = defaults.data(forKey: StorageKey.logs),
-              let decoded = try? JSONDecoder().decode([ApprovalLogEntry].self, from: data) else {
-            return []
-        }
-        return decoded
+    private static func defaultLogFileURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent("DebugGate", isDirectory: true)
+            .appendingPathComponent("approval-log.jsonl", isDirectory: false)
     }
 
-    private func saveLogs() {
-        if let data = try? JSONEncoder().encode(logs) {
-            defaults.set(data, forKey: StorageKey.logs)
+    private static func loadLogs(from fileURL: URL, legacyDefaults: UserDefaults) -> [ApprovalLogEntry] {
+        let decoder = JSONDecoder()
+        if let contents = try? String(contentsOf: fileURL, encoding: .utf8) {
+            var entries: [ApprovalLogEntry] = []
+            for rawLine in contents.split(whereSeparator: \.isNewline) {
+                guard let data = rawLine.data(using: .utf8),
+                      let entry = try? decoder.decode(ApprovalLogEntry.self, from: data) else {
+                    continue
+                }
+                entries.append(entry)
+            }
+            return entries.reversed()
+        }
+
+        // One-time migration from v0.1/v0.2 UserDefaults storage to permanent JSONL file.
+        if let data = legacyDefaults.data(forKey: StorageKey.logs),
+           let legacyNewestFirst = try? decoder.decode([ApprovalLogEntry].self, from: data),
+           !legacyNewestFirst.isEmpty {
+            for entry in legacyNewestFirst.reversed() {
+                appendLogLine(entry, to: fileURL)
+            }
+            legacyDefaults.removeObject(forKey: StorageKey.logs)
+            return legacyNewestFirst
+        }
+
+        return []
+    }
+
+    private static func appendLogLine(_ entry: ApprovalLogEntry, to fileURL: URL) {
+        guard let encoded = try? JSONEncoder().encode(entry),
+              var lineData = encoded.isEmpty ? nil : encoded else {
+            return
+        }
+        lineData.append(0x0A) // '\n'
+
+        let fm = FileManager.default
+        let dir = fileURL.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        if !fm.fileExists(atPath: fileURL.path) {
+            try? lineData.write(to: fileURL, options: .atomic)
+            return
+        }
+        if let handle = try? FileHandle(forWritingTo: fileURL) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: lineData)
         }
     }
 }
