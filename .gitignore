@@ -1,0 +1,10 @@
+.build/
+build/
+dist/
+.swiftpm/
+.DS_Store
+*.xcodeproj
+*.app
+*.dmg
+*.icns
+*.iconset/

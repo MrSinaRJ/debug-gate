@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW="${{ inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build Universal, arm64, and x86_64 DMGs
+        run: ./scripts/build-release.sh "${{ steps.version.outputs.version }}"
+
+      - name: Verify Universal binary and checksums
+        run: |
+          lipo -info "build/release/universal/DebugGate.app/Contents/MacOS/DebugGate"
+          lipo -archs "build/release/universal/DebugGate.app/Contents/MacOS/DebugGate" | grep -q "x86_64"
+          lipo -archs "build/release/universal/DebugGate.app/Contents/MacOS/DebugGate" | grep -q "arm64"
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/DebugGate-${{ steps.version.outputs.version }}-universal.dmg
+            dist/DebugGate-${{ steps.version.outputs.version }}-arm64.dmg
+            dist/DebugGate-${{ steps.version.outputs.version }}-x86_64.dmg
+            dist/SHA256SUMS.txt
