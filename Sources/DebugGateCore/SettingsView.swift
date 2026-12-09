@@ -30,8 +30,13 @@ public struct SettingsView: View {
         .padding(16)
         .frame(width: 580, height: 470)
         .sheet(isPresented: $showingAddCLISheet) {
-            AddCLIToolSheet { name, processName, argPattern in
-                store.addCLITool(name: name, processName: processName, argumentPattern: argPattern)
+            AddCLIToolSheet { name, processName, argPattern, expiresAfter in
+                store.addCLITool(
+                    name: name,
+                    processName: processName,
+                    argumentPattern: argPattern,
+                    expiresAfter: expiresAfter
+                )
             }
         }
     }
@@ -57,6 +62,19 @@ public struct SettingsView: View {
                 Text(store.config.safetyMode.summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                if store.config.safetyMode == .strict {
+                    Toggle(
+                        "Require active DevTools socket peer",
+                        isOn: Binding(
+                            get: { store.config.requireActiveSocketPeer },
+                            set: { store.config.requireActiveSocketPeer = $0 }
+                        )
+                    )
+                    Text("Blocks background-running approved apps unless they actively hold a local TCP connection to the browser's DevToolsActivePort.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("Behavior") {
@@ -147,6 +165,22 @@ public struct SettingsView: View {
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
+
+                                if app.requireValidSignature {
+                                    Label("Signed", systemImage: "lock.shield.fill")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.green)
+                                }
+
+                                if let expiresAt = app.expiresAt {
+                                    let expired = app.isExpired()
+                                    Text(expired ? "Expired" : "Exp \(expiresAt.formatted(date: .omitted, time: .shortened))")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background((expired ? Color.red : Color.orange).opacity(0.15), in: Capsule())
+                                        .foregroundStyle(expired ? .red : .orange)
+                                }
                             }
 
                             Text(app.subtitle)
@@ -156,6 +190,20 @@ public struct SettingsView: View {
                         }
 
                         Spacer()
+
+                        Menu {
+                            Button("No Expiry") { store.setAppExpiration(id: app.id, duration: nil) }
+                            Divider()
+                            Button("15 Minutes") { store.setAppExpiration(id: app.id, duration: 15 * 60) }
+                            Button("1 Hour") { store.setAppExpiration(id: app.id, duration: 60 * 60) }
+                            Button("8 Hours") { store.setAppExpiration(id: app.id, duration: 8 * 60 * 60) }
+                            Button("24 Hours") { store.setAppExpiration(id: app.id, duration: 24 * 60 * 60) }
+                        } label: {
+                            Image(systemName: "clock")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Set expiration time")
 
                         if !app.isBuiltIn {
                             Button(role: .destructive) {
@@ -242,12 +290,33 @@ public struct SettingsView: View {
 }
 
 private struct AddCLIToolSheet: View {
+    private enum ExpiryOption: String, CaseIterable, Identifiable {
+        case none = "No Expiry"
+        case m15 = "15 Minutes"
+        case h1 = "1 Hour"
+        case h8 = "8 Hours"
+        case h24 = "24 Hours"
+
+        var id: String { rawValue }
+
+        var duration: TimeInterval? {
+            switch self {
+            case .none: return nil
+            case .m15: return 15 * 60
+            case .h1: return 60 * 60
+            case .h8: return 8 * 60 * 60
+            case .h24: return 24 * 60 * 60
+            }
+        }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var processName = ""
     @State private var argumentPattern = ""
+    @State private var expiry: ExpiryOption = .none
 
-    let onAdd: (String, String, String) -> Void
+    let onAdd: (String, String, String, TimeInterval?) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -258,6 +327,11 @@ private struct AddCLIToolSheet: View {
                 TextField("Display Name (e.g. Playwright)", text: $name)
                 TextField("Process Name (e.g. playwright)", text: $processName)
                 TextField("Command / Argument Pattern (e.g. @playwright/mcp)", text: $argumentPattern)
+                Picker("Expires", selection: $expiry) {
+                    ForEach(ExpiryOption.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
             }
             .formStyle(.grouped)
 
@@ -273,7 +347,7 @@ private struct AddCLIToolSheet: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button("Add") {
-                    onAdd(name, processName, argumentPattern)
+                    onAdd(name, processName, argumentPattern, expiry.duration)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)

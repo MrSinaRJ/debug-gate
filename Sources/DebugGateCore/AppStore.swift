@@ -14,6 +14,9 @@ public final class AppStore: ObservableObject {
     @Published public var config: AppConfig {
         didSet {
             guard config != oldValue else { return }
+            if !config.isEnabled && config.armedUntil != nil {
+                config.armedUntil = nil
+            }
             saveConfig()
             syncWatcher()
             if config.notificationsEnabled && !oldValue.notificationsEnabled {
@@ -81,6 +84,19 @@ public final class AppStore: ObservableObject {
 
     public func toggleEnabled() {
         config.isEnabled.toggle()
+        if !config.isEnabled {
+            config.armedUntil = nil
+        }
+    }
+
+    public func arm(for duration: TimeInterval?) {
+        config.armedUntil = duration.map { Date().addingTimeInterval($0) }
+        config.isEnabled = true
+    }
+
+    public func setAppExpiration(id: String, duration: TimeInterval?) {
+        guard let index = config.approvedApps.firstIndex(where: { $0.id == id }) else { return }
+        config.approvedApps[index].expiresAt = duration.map { Date().addingTimeInterval($0) }
     }
 
     public func setLaunchAtLogin(_ enabled: Bool) {
@@ -133,6 +149,9 @@ public final class AppStore: ObservableObject {
 
         guard !displayName.isEmpty else { return false }
 
+        let sig = ProcessInspector.inspectBundleSignature(at: url)
+        let requireSig = (sig?.isValid == true) && !(sig?.teamIdentifier ?? "").isEmpty
+
         if let existingIndex = config.approvedApps.firstIndex(where: {
             if let bundleID, let existingBundle = $0.bundleIdentifier {
                 return existingBundle.caseInsensitiveCompare(bundleID) == .orderedSame
@@ -140,6 +159,11 @@ public final class AppStore: ObservableObject {
             return $0.name.caseInsensitiveCompare(displayName) == .orderedSame
         }) {
             config.approvedApps[existingIndex].isEnabled = true
+            if let sig, sig.isValid {
+                config.approvedApps[existingIndex].teamIdentifier = sig.teamIdentifier
+                config.approvedApps[existingIndex].signingIdentifier = sig.signingIdentifier
+                config.approvedApps[existingIndex].requireValidSignature = requireSig
+            }
             return true
         }
 
@@ -149,6 +173,9 @@ public final class AppStore: ObservableObject {
             bundleIdentifier: bundleID,
             processNames: [executableName].filter { !$0.isEmpty },
             argumentPatterns: [],
+            teamIdentifier: sig?.teamIdentifier,
+            signingIdentifier: sig?.signingIdentifier,
+            requireValidSignature: requireSig,
             isEnabled: true,
             isBuiltIn: false
         )
@@ -156,7 +183,12 @@ public final class AppStore: ObservableObject {
         return true
     }
 
-    public func addCLITool(name: String, processName: String, argumentPattern: String) {
+    public func addCLITool(
+        name: String,
+        processName: String,
+        argumentPattern: String,
+        expiresAfter: TimeInterval? = nil
+    ) {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanProc = processName.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanArg = argumentPattern.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -168,6 +200,7 @@ public final class AppStore: ObservableObject {
             bundleIdentifier: nil,
             processNames: cleanProc.isEmpty ? [] : [cleanProc],
             argumentPatterns: cleanArg.isEmpty ? [] : [cleanArg],
+            expiresAt: expiresAfter.map { Date().addingTimeInterval($0) },
             isEnabled: true,
             isBuiltIn: false
         )
@@ -227,6 +260,12 @@ public final class AppStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.refreshAccessibilityStatus()
+                if self.config.isEnabled,
+                   let until = self.config.armedUntil,
+                   until <= Date() {
+                    self.config.isEnabled = false
+                    self.config.armedUntil = nil
+                }
             }
         }
     }

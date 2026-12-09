@@ -55,6 +55,10 @@ public struct ApprovedApp: Identifiable, Codable, Equatable, Hashable, Sendable 
     public var bundleIdentifier: String?
     public var processNames: [String]
     public var argumentPatterns: [String]
+    public var teamIdentifier: String?
+    public var signingIdentifier: String?
+    public var requireValidSignature: Bool
+    public var expiresAt: Date?
     public var isEnabled: Bool
     public var isBuiltIn: Bool
 
@@ -65,6 +69,10 @@ public struct ApprovedApp: Identifiable, Codable, Equatable, Hashable, Sendable 
         bundleIdentifier: String? = nil,
         processNames: [String] = [],
         argumentPatterns: [String] = [],
+        teamIdentifier: String? = nil,
+        signingIdentifier: String? = nil,
+        requireValidSignature: Bool = false,
+        expiresAt: Date? = nil,
         isEnabled: Bool = true,
         isBuiltIn: Bool = false
     ) {
@@ -74,14 +82,41 @@ public struct ApprovedApp: Identifiable, Codable, Equatable, Hashable, Sendable 
         self.bundleIdentifier = bundleIdentifier
         self.processNames = processNames
         self.argumentPatterns = argumentPatterns
+        self.teamIdentifier = teamIdentifier
+        self.signingIdentifier = signingIdentifier
+        self.requireValidSignature = requireValidSignature
+        self.expiresAt = expiresAt
         self.isEnabled = isEnabled
         self.isBuiltIn = isBuiltIn
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(ApprovedAppKind.self, forKey: .kind)
+        bundleIdentifier = try c.decodeIfPresent(String.self, forKey: .bundleIdentifier)
+        processNames = try c.decodeIfPresent([String].self, forKey: .processNames) ?? []
+        argumentPatterns = try c.decodeIfPresent([String].self, forKey: .argumentPatterns) ?? []
+        teamIdentifier = try c.decodeIfPresent(String.self, forKey: .teamIdentifier)
+        signingIdentifier = try c.decodeIfPresent(String.self, forKey: .signingIdentifier)
+        requireValidSignature = try c.decodeIfPresent(Bool.self, forKey: .requireValidSignature) ?? false
+        expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        isBuiltIn = try c.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? false
+    }
+
+    public func isExpired(at now: Date = Date()) -> Bool {
+        expiresAt.map { $0 <= now } ?? false
     }
 
     public var subtitle: String {
         var parts: [String] = []
         if let bundleIdentifier, !bundleIdentifier.isEmpty {
             parts.append(bundleIdentifier)
+        }
+        if let teamIdentifier, !teamIdentifier.isEmpty {
+            parts.append("team: \(teamIdentifier)")
         }
         if !processNames.isEmpty {
             parts.append("proc: \(processNames.joined(separator: ", "))")
@@ -161,6 +196,8 @@ public struct ApprovalLogEntry: Identifiable, Codable, Equatable, Sendable {
 public struct AppConfig: Codable, Equatable, Sendable {
     public var isEnabled: Bool
     public var safetyMode: SafetyMode
+    public var requireActiveSocketPeer: Bool
+    public var armedUntil: Date?
     public var notificationsEnabled: Bool
     public var approvedApps: [ApprovedApp]
     public var approvedBrowsers: [ApprovedBrowser]
@@ -168,15 +205,30 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public init(
         isEnabled: Bool = true,
         safetyMode: SafetyMode = .strict,
+        requireActiveSocketPeer: Bool = false,
+        armedUntil: Date? = nil,
         notificationsEnabled: Bool = false,
         approvedApps: [ApprovedApp] = AppConfig.builtInApps,
         approvedBrowsers: [ApprovedBrowser] = AppConfig.builtInBrowsers
     ) {
         self.isEnabled = isEnabled
         self.safetyMode = safetyMode
+        self.requireActiveSocketPeer = requireActiveSocketPeer
+        self.armedUntil = armedUntil
         self.notificationsEnabled = notificationsEnabled
         self.approvedApps = approvedApps
         self.approvedBrowsers = approvedBrowsers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        safetyMode = try c.decodeIfPresent(SafetyMode.self, forKey: .safetyMode) ?? .strict
+        requireActiveSocketPeer = try c.decodeIfPresent(Bool.self, forKey: .requireActiveSocketPeer) ?? false
+        armedUntil = try c.decodeIfPresent(Date.self, forKey: .armedUntil)
+        notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? false
+        approvedApps = try c.decodeIfPresent([ApprovedApp].self, forKey: .approvedApps) ?? Self.builtInApps
+        approvedBrowsers = try c.decodeIfPresent([ApprovedBrowser].self, forKey: .approvedBrowsers) ?? Self.builtInBrowsers
     }
 
     public static let builtInApps: [ApprovedApp] = [
@@ -187,6 +239,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
             bundleIdentifier: "com.google.antigravity",
             processNames: ["Antigravity", "agy"],
             argumentPatterns: [],
+            teamIdentifier: "EQHXZ8M8AV",
+            signingIdentifier: nil,
+            requireValidSignature: true,
             isEnabled: true,
             isBuiltIn: true
         ),
@@ -197,6 +252,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
             bundleIdentifier: "com.todesktop.230313mzl4w4u92",
             processNames: ["Cursor"],
             argumentPatterns: [],
+            teamIdentifier: "VDXQ22DGB9",
+            signingIdentifier: nil,
+            requireValidSignature: true,
             isEnabled: true,
             isBuiltIn: true
         ),
@@ -207,6 +265,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
             bundleIdentifier: nil,
             processNames: ["claude"],
             argumentPatterns: ["@anthropic-ai/claude-code", "claude-code"],
+            teamIdentifier: nil,
+            signingIdentifier: nil,
+            requireValidSignature: false,
             isEnabled: true,
             isBuiltIn: true
         ),
@@ -217,6 +278,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
             bundleIdentifier: nil,
             processNames: ["chrome-devtools-mcp"],
             argumentPatterns: ["chrome-devtools-mcp"],
+            teamIdentifier: nil,
+            signingIdentifier: nil,
+            requireValidSignature: false,
             isEnabled: true,
             isBuiltIn: true
         ),
@@ -227,6 +291,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
             bundleIdentifier: "com.microsoft.VSCode",
             processNames: ["Code"],
             argumentPatterns: [],
+            teamIdentifier: "UBF8T346G9",
+            signingIdentifier: nil,
+            requireValidSignature: true,
             isEnabled: true,
             isBuiltIn: true
         ),
@@ -285,9 +352,17 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
     public static let defaultConfig = AppConfig()
 
-    /// Preserves user toggles & custom entries while appending any newly added built-in presets.
+    /// Preserves user toggles & custom entries while appending new presets and backfilling signing metadata on built-ins.
     public func mergingMissingPresets() -> AppConfig {
         var copy = self
+        let builtInByID = Dictionary(uniqueKeysWithValues: Self.builtInApps.map { ($0.id, $0) })
+        for idx in copy.approvedApps.indices {
+            let app = copy.approvedApps[idx]
+            if app.isBuiltIn, app.teamIdentifier == nil, let preset = builtInByID[app.id], preset.teamIdentifier != nil {
+                copy.approvedApps[idx].teamIdentifier = preset.teamIdentifier
+                copy.approvedApps[idx].requireValidSignature = preset.requireValidSignature
+            }
+        }
         let existingAppIDs = Set(copy.approvedApps.map(\.id))
         for preset in Self.builtInApps where !existingAppIDs.contains(preset.id) {
             copy.approvedApps.append(preset)

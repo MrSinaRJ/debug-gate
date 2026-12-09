@@ -318,6 +318,10 @@ public final class AccessibilityWatcher: @unchecked Sendable {
     }
 
     private func handleMatchedDialog(allowButton: AXUIElement, pid: pid_t, browser: ApprovedBrowser) {
+        if let until = config.armedUntil, until <= Date() {
+            return
+        }
+
         let matchedName: String
         let detail: String?
 
@@ -326,14 +330,18 @@ public final class AccessibilityWatcher: @unchecked Sendable {
             guard let caller = ProcessInspector.findAuthorizedCaller(
                 for: browser,
                 browserPID: pid,
-                approvedApps: config.approvedApps
+                approvedApps: config.approvedApps,
+                requireActiveSocketPeer: config.requireActiveSocketPeer
             ) else {
                 if debouncer.shouldLogSkip(pid: pid) {
+                    let msg = config.requireActiveSocketPeer
+                        ? "Blocked in Strict+ mode (no verified socket peer on DevToolsActivePort)"
+                        : "Blocked in Strict mode (no verified approved app/process active)"
                     onEvent(
                         ApprovalLogEntry(
                             browserName: browser.name,
                             matchedApp: "None",
-                            detail: "Blocked in Strict mode (no approved app/process active)",
+                            detail: msg,
                             action: .skippedNoApprovedApp
                         )
                     )

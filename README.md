@@ -9,13 +9,14 @@ A lightweight macOS 13+ menu-bar app (`LSUIElement = true`, no Dock icon) that s
 
 ## Features
 
-- **Menu-Bar Status & Controls:** Live status icon (Active, Paused, Permission Needed), quick Enable/Pause toggle, Launch at Login (`SMAppService.mainApp`), Recent Approvals log with Clear Log, and SwiftUI Settings window.
+- **Menu-Bar Status & Controls:** Live status icon (Active, Paused, Permission Needed), quick Enable/Pause toggle, **Timed Arming** (`15m`, `1h`, `4h`, `Always`), Launch at Login (`SMAppService.mainApp`), Recent Approvals log with Clear Log, and SwiftUI Settings window.
 - **Per-App & Browser Allowlist:**
-  - Built-in app presets: **Antigravity** (`Antigravity` / `agy`), **Cursor**, **Claude Code** (`claude`), **Chrome DevTools MCP** (`chrome-devtools-mcp`), **VS Code** (`Code`).
-  - Add any macOS `.app` via file picker (`NSOpenPanel`) or custom CLI process / argument patterns.
+  - Built-in app presets: **Antigravity** (`Antigravity` / `agy`, Team ID verified), **Cursor** (Team ID verified), **Claude Code** (`claude`), **Chrome DevTools MCP** (`chrome-devtools-mcp`), **VS Code** (`Code`, Team ID verified).
+  - Add any macOS `.app` via file picker (`NSOpenPanel`, automatically captures code-signing Team ID & signing identifier) or custom CLI process / argument patterns.
+  - **Expiring Grants (TTL):** Set per-app expiration (`15m`, `1h`, `8h`, `24h`) on any built-in or custom allowlist entry.
   - Built-in browser presets: **Google Chrome**, **Chrome Canary**, **Brave**, **Microsoft Edge**, **Arc**, **Chromium**.
-- **Two Safety Modes:**
-  - **Strict (Recommended):** Only clicks **Allow** when the native browser dialog matches `"Allow remote debugging?"` **and** an enabled approved app/CLI is actively connected to the browser's `DevToolsActivePort` (verified via `lsof` + `libproc`) or actively running.
+- **Two Safety Modes + Socket-Peer Strictness:**
+  - **Strict (Recommended):** Only clicks **Allow** when the native browser dialog matches `"Allow remote debugging?"` **and** an enabled, unexpired approved app/CLI passes verification (`DevToolsActivePort` via `lsof`, `libproc`, and code-signature / Apple Team ID validation). Includes an optional **"Require active DevTools socket peer"** toggle to reject background running apps unless they hold an active TCP socket on `DevToolsActivePort`.
   - **Any Approved Browser:** Auto-approves `"Allow remote debugging?"` in enabled browsers regardless of the requesting client.
 - **Optional macOS Notifications:** Local notification via `UNUserNotificationCenter` whenever an approval is clicked.
 
@@ -23,8 +24,9 @@ A lightweight macOS 13+ menu-bar app (`LSUIElement = true`, no Dock icon) that s
 
 1. **No Web Content Inspection (`AXWebArea` Guard):** DebugGate stops accessibility tree traversal before entering `AXWebArea`, preventing malicious web pages from spoofing an HTML `"Allow"` button.
 2. **Strict Dialog & Button Matching:** Requires both a non-web dialog/sheet containing `"Allow remote debugging?"` and an enabled `AXButton` titled `"Allow"`.
-3. **Active Caller Verification (Strict Mode):** Inspects the browser's `DevToolsActivePort` (or `--remote-debugging-port` flag) and local TCP peer PIDs via `/usr/sbin/lsof`, plus running user processes via `proc_listpids`, `proc_pidinfo`, `proc_pidpath`, and `KERN_PROCARGS2` (argument-bounded, never scanning environment variables), walking up to 4 parent ancestors (`ppid`).
-4. **Debounce & Timeouts:** Uses a 0.5s `AXUIElement` messaging timeout and per-browser approval debouncing (`2.5s` for approvals, `15s` for blocked-skip logs) to prevent double-clicks or UI stalls.
+3. **Code-Signature Provenance & Caller Verification (Strict Mode):** Inspects the browser's `DevToolsActivePort` (or `--remote-debugging-port` flag) and local TCP peer PIDs via `/usr/sbin/lsof`, plus running user processes via `proc_listpids`, `proc_pidinfo`, `proc_pidpath`, and `KERN_PROCARGS2` (argument-bounded, never scanning environment variables), walking up to 4 parent ancestors (`ppid`). Signed macOS apps and binaries (such as Antigravity, Cursor, VS Code, and any `.app` added via the picker) are validated in user space via `Security.framework` (`SecCodeCopyGuestWithAttributes` + `SecCodeCheckValidity` + Team ID check), bounded before/after by `pbi_start_tvsec`/`pbi_start_tvusec` to mitigate PID-reuse races. *(Note: macOS restricts kernel `audit_token_t` peer binding across another app's loopback socket to privileged Endpoint Security / Network Extensions, so DebugGate pairs user-space code-signature validation with expiring TTLs and socket-peer-only mode.)*
+4. **Expiring Grants & Timed Arming:** Arm DebugGate for `15m`, `1h`, or `4h` from the menu bar, or attach per-app expiration times in Settings so permissions automatically expire.
+5. **Debounce & Timeouts:** Uses a 0.5s `AXUIElement` messaging timeout and per-browser approval debouncing (`2.5s` for approvals, `15s` for blocked-skip logs) to prevent double-clicks or UI stalls.
 
 ## Architecture & Implementation Details
 

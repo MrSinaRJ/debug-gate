@@ -1,6 +1,19 @@
 import AppKit
 import Darwin
 import Foundation
+import Security
+
+public struct CodeSignatureInfo: Equatable, Sendable {
+    public let isValid: Bool
+    public let signingIdentifier: String?
+    public let teamIdentifier: String?
+
+    public init(isValid: Bool, signingIdentifier: String? = nil, teamIdentifier: String? = nil) {
+        self.isValid = isValid
+        self.signingIdentifier = signingIdentifier
+        self.teamIdentifier = teamIdentifier
+    }
+}
 
 public struct ProcessSnapshot: Equatable, Sendable {
     public let pid: pid_t
@@ -9,6 +22,8 @@ public struct ProcessSnapshot: Equatable, Sendable {
     public let executableName: String
     public let argv: [String]
     public let commandLine: String
+    public let codeSignature: CodeSignatureInfo?
+    public let startTime: UInt64?
 
     public init(
         pid: pid_t,
@@ -16,7 +31,9 @@ public struct ProcessSnapshot: Equatable, Sendable {
         bundleIdentifier: String? = nil,
         executableName: String,
         argv: [String] = [],
-        commandLine: String? = nil
+        commandLine: String? = nil,
+        codeSignature: CodeSignatureInfo? = nil,
+        startTime: UInt64? = nil
     ) {
         self.pid = pid
         self.ppid = ppid
@@ -24,6 +41,21 @@ public struct ProcessSnapshot: Equatable, Sendable {
         self.executableName = executableName
         self.argv = argv
         self.commandLine = commandLine ?? argv.joined(separator: " ")
+        self.codeSignature = codeSignature
+        self.startTime = startTime
+    }
+
+    func withCodeSignature(_ signature: CodeSignatureInfo?) -> ProcessSnapshot {
+        ProcessSnapshot(
+            pid: pid,
+            ppid: ppid,
+            bundleIdentifier: bundleIdentifier,
+            executableName: executableName,
+            argv: argv,
+            commandLine: commandLine,
+            codeSignature: signature,
+            startTime: startTime
+        )
     }
 }
 
@@ -77,7 +109,7 @@ public enum ProcessInspector {
         return result
     }
 
-    public static func matches(process: ProcessSnapshot, app: ApprovedApp) -> Bool {
+    public static func matchesIdentity(process: ProcessSnapshot, app: ApprovedApp) -> Bool {
         if let targetBundle = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
            !targetBundle.isEmpty,
            let procBundle = process.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -110,6 +142,106 @@ public enum ProcessInspector {
         return false
     }
 
+    public static func matches(process: ProcessSnapshot, app: ApprovedApp, now: Date = Date()) -> Bool {
+        guard !app.isExpired(at: now) else { return false }
+        guard matchesIdentity(process: process, app: app) else { return false }
+
+        let expectedTeam = app.teamIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedSignID = app.signingIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needsSignature = app.requireValidSignature
+            || !(expectedTeam ?? "").isEmpty
+            || !(expectedSignID ?? "").isEmpty
+
+        guard needsSignature else { return true }
+
+        guard let sig = process.codeSignature, sig.isValid else {
+            return false
+        }
+        if let expectedTeam, !expectedTeam.isEmpty {
+            guard let actualTeam = sig.teamIdentifier,
+                  actualTeam.caseInsensitiveCompare(expectedTeam) == .orderedSame else {
+                return false
+            }
+        }
+        if let expectedSignID, !expectedSignID.isEmpty {
+            guard let actualSignID = sig.signingIdentifier,
+                  actualSignID.caseInsensitiveCompare(expectedSignID) == .orderedSame else {
+                return false
+            }
+        }
+        return true
+    }
+
+    public static func inspectCodeSignature(pid: pid_t, expectedStartTime: UInt64? = nil) -> CodeSignatureInfo? {
+        guard let initialStart = readProcessStartTime(pid: pid) else { return nil }
+        if let expectedStartTime, initialStart != expectedStartTime {
+            return nil
+        }
+
+        var code: SecCode?
+        let attrs: NSDictionary = [kSecGuestAttributePid as String: NSNumber(value: pid)]
+        guard SecCodeCopyGuestWithAttributes(nil, attrs, [], &code) == errSecSuccess,
+              let code else {
+            return nil
+        }
+
+        let isValid = SecCodeCheckValidity(code, [], nil) == errSecSuccess
+
+        var staticCode: SecStaticCode?
+        var signingIdentifier: String?
+        var teamIdentifier: String?
+        if SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode {
+            (signingIdentifier, teamIdentifier) = copySigningMetadata(for: staticCode)
+        }
+
+        // Guard against PID reuse during validation by confirming process start time is unchanged.
+        guard let finalStart = readProcessStartTime(pid: pid), finalStart == initialStart else {
+            return nil
+        }
+
+        return CodeSignatureInfo(
+            isValid: isValid,
+            signingIdentifier: signingIdentifier,
+            teamIdentifier: teamIdentifier
+        )
+    }
+
+    public static func inspectBundleSignature(at url: URL) -> CodeSignatureInfo? {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode) == errSecSuccess,
+              let staticCode else {
+            return nil
+        }
+        let isValid = SecStaticCodeCheckValidity(staticCode, [], nil) == errSecSuccess
+        let (signingIdentifier, teamIdentifier) = copySigningMetadata(for: staticCode)
+        return CodeSignatureInfo(
+            isValid: isValid,
+            signingIdentifier: signingIdentifier,
+            teamIdentifier: teamIdentifier
+        )
+    }
+
+    private static func copySigningMetadata(for staticCode: SecStaticCode) -> (String?, String?) {
+        var infoRef: CFDictionary?
+        let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
+        guard SecCodeCopySigningInformation(staticCode, flags, &infoRef) == errSecSuccess,
+              let dict = infoRef as? [String: Any] else {
+            return (nil, nil)
+        }
+        let signingID = dict[kSecCodeInfoIdentifier as String] as? String
+        let teamID = dict[kSecCodeInfoTeamIdentifier as String] as? String
+        return (signingID, teamID)
+    }
+
+    private static func readProcessStartTime(pid: pid_t) -> UInt64? {
+        var bsdInfo = proc_bsdinfo()
+        let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, bsdSize) == bsdSize else {
+            return nil
+        }
+        return UInt64(bsdInfo.pbi_start_tvsec) &* 1_000_000 &+ UInt64(bsdInfo.pbi_start_tvusec)
+    }
+
     public static func readDevToolsPort(for browser: ApprovedBrowser, browserPID: pid_t) -> UInt16? {
         let appSupport = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support", isDirectory: true)
@@ -128,15 +260,18 @@ public enum ProcessInspector {
     public static func findAuthorizedCaller(
         for browser: ApprovedBrowser,
         browserPID: pid_t,
-        approvedApps: [ApprovedApp]
+        approvedApps: [ApprovedApp],
+        requireActiveSocketPeer: Bool = false,
+        now: Date = Date()
     ) -> CallerMatch? {
-        let enabledApps = approvedApps.filter(\.isEnabled)
+        let enabledApps = approvedApps.filter { $0.isEnabled && !$0.isExpired(at: now) }
         guard !enabledApps.isEmpty else { return nil }
 
         let workspaceApps = runningWorkspaceSnapshots()
         let workspaceByPID = Dictionary(uniqueKeysWithValues: workspaceApps.map { ($0.pid, $0) })
         let processes = listUserProcesses(bundleIDsByPID: workspaceByPID.mapValues { $0.bundleIdentifier })
         let processByPID = Dictionary(uniqueKeysWithValues: processes.map { ($0.pid, $0) })
+        var signatureCache: [pid_t: CodeSignatureInfo?] = [:]
 
         // 1. Prefer processes holding an active TCP socket on the browser's DevTools port.
         if let port = readDevToolsPort(for: browser, browserPID: browserPID) {
@@ -146,35 +281,56 @@ public enum ProcessInspector {
                     startPID: peerPID,
                     processByPID: processByPID,
                     workspaceByPID: workspaceByPID,
-                    enabledApps: enabledApps
+                    enabledApps: enabledApps,
+                    signatureCache: &signatureCache,
+                    now: now
                 ) {
-                    return CallerMatch(app: matched, reason: "Connected on port \(port) (pid \(peerPID))")
+                    let sigTag = formatSignatureTag(matched.snapshot.codeSignature, app: matched.app)
+                    return CallerMatch(app: matched.app, reason: "\(sigTag)port \(port) (pid \(peerPID))")
                 }
             }
         }
 
+        if requireActiveSocketPeer {
+            return nil
+        }
+
         // 2. Fallback: check running approved GUI apps and CLI processes owned by the user.
         for wsApp in workspaceApps {
-            if let matched = enabledApps.first(where: { matches(process: wsApp, app: $0) }) {
-                return CallerMatch(app: matched, reason: "Active app (pid \(wsApp.pid))")
+            if let matched = matchSnapshot(wsApp, against: enabledApps, signatureCache: &signatureCache, now: now) {
+                let sigTag = formatSignatureTag(matched.snapshot.codeSignature, app: matched.app)
+                return CallerMatch(app: matched.app, reason: "\(sigTag)active app (pid \(wsApp.pid))")
             }
         }
 
         for proc in processes {
-            if let matched = enabledApps.first(where: { matches(process: proc, app: $0) }) {
-                return CallerMatch(app: matched, reason: "Active process (pid \(proc.pid))")
+            if let matched = matchSnapshot(proc, against: enabledApps, signatureCache: &signatureCache, now: now) {
+                let sigTag = formatSignatureTag(matched.snapshot.codeSignature, app: matched.app)
+                return CallerMatch(app: matched.app, reason: "\(sigTag)active process (pid \(proc.pid))")
             }
         }
 
         return nil
     }
 
+    private static func formatSignatureTag(_ sig: CodeSignatureInfo?, app: ApprovedApp) -> String {
+        if let team = sig?.teamIdentifier, sig?.isValid == true {
+            return "Verified team \(team) • "
+        }
+        if app.requireValidSignature, sig?.isValid == true {
+            return "Verified signature • "
+        }
+        return ""
+    }
+
     private static func matchWithAncestors(
         startPID: pid_t,
         processByPID: [pid_t: ProcessSnapshot],
         workspaceByPID: [pid_t: ProcessSnapshot],
-        enabledApps: [ApprovedApp]
-    ) -> ApprovedApp? {
+        enabledApps: [ApprovedApp],
+        signatureCache: inout [pid_t: CodeSignatureInfo?],
+        now: Date
+    ) -> (app: ApprovedApp, snapshot: ProcessSnapshot)? {
         var currentPID = startPID
         var visited = Set<pid_t>()
 
@@ -182,7 +338,7 @@ public enum ProcessInspector {
             guard currentPID > 1, visited.insert(currentPID).inserted else { break }
 
             if let snapshot = processByPID[currentPID] ?? workspaceByPID[currentPID],
-               let matched = enabledApps.first(where: { matches(process: snapshot, app: $0) }) {
+               let matched = matchSnapshot(snapshot, against: enabledApps, signatureCache: &signatureCache, now: now) {
                 return matched
             }
 
@@ -190,6 +346,31 @@ public enum ProcessInspector {
             currentPID = nextPPID
         }
         return nil
+    }
+
+    private static func matchSnapshot(
+        _ snapshot: ProcessSnapshot,
+        against enabledApps: [ApprovedApp],
+        signatureCache: inout [pid_t: CodeSignatureInfo?],
+        now: Date
+    ) -> (app: ApprovedApp, snapshot: ProcessSnapshot)? {
+        let candidates = enabledApps.filter { matchesIdentity(process: snapshot, app: $0) }
+        guard !candidates.isEmpty else { return nil }
+
+        let sig: CodeSignatureInfo?
+        if let cached = signatureCache[snapshot.pid] {
+            sig = cached
+        } else {
+            let loaded = inspectCodeSignature(pid: snapshot.pid, expectedStartTime: snapshot.startTime)
+            signatureCache[snapshot.pid] = loaded
+            sig = loaded
+        }
+
+        let enriched = snapshot.withCodeSignature(sig)
+        guard let matchedApp = candidates.first(where: { matches(process: enriched, app: $0, now: now) }) else {
+            return nil
+        }
+        return (matchedApp, enriched)
     }
 
     private static func runningWorkspaceSnapshots() -> [ProcessSnapshot] {
@@ -248,13 +429,15 @@ public enum ProcessInspector {
             }
 
             let bundleID = bundleIDsByPID[pid] ?? nil
+            let startTime = UInt64(bsdInfo.pbi_start_tvsec) &* 1_000_000 &+ UInt64(bsdInfo.pbi_start_tvusec)
             results.append(
                 ProcessSnapshot(
                     pid: pid,
                     ppid: pid_t(bsdInfo.pbi_ppid),
                     bundleIdentifier: bundleID,
                     executableName: execName,
-                    argv: argv
+                    argv: argv,
+                    startTime: startTime
                 )
             )
         }

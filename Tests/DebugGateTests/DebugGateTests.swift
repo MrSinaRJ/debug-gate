@@ -57,28 +57,32 @@ final class DebugGateTests: XCTestCase {
         let mcp = presets.first { $0.id == "builtin.chrome-devtools-mcp" }!
         let vscode = presets.first { $0.id == "builtin.vscode" }!
 
-        // Antigravity GUI + agy CLI
+        // Antigravity GUI + agy CLI (valid Google LLC Team ID)
+        let googleSig = CodeSignatureInfo(isValid: true, signingIdentifier: "com.google.antigravity", teamIdentifier: "EQHXZ8M8AV")
+        let agySig = CodeSignatureInfo(isValid: true, signingIdentifier: "cli", teamIdentifier: "EQHXZ8M8AV")
         XCTAssertTrue(ProcessInspector.matches(
-            process: ProcessSnapshot(pid: 10, ppid: 1, bundleIdentifier: "com.google.antigravity", executableName: "Antigravity"),
+            process: ProcessSnapshot(pid: 10, ppid: 1, bundleIdentifier: "com.google.antigravity", executableName: "Antigravity", codeSignature: googleSig),
             app: antigravity
         ))
         XCTAssertTrue(ProcessInspector.matches(
-            process: ProcessSnapshot(pid: 11, ppid: 1, executableName: "agy", argv: ["/usr/local/bin/agy"]),
+            process: ProcessSnapshot(pid: 11, ppid: 1, executableName: "agy", argv: ["/usr/local/bin/agy"], codeSignature: agySig),
             app: antigravity
         ))
         // Unrelated binary containing "agy" as substring must NOT match
         XCTAssertFalse(ProcessInspector.matches(
-            process: ProcessSnapshot(pid: 12, ppid: 1, executableName: "legacy", argv: ["legacy"]),
+            process: ProcessSnapshot(pid: 12, ppid: 1, executableName: "legacy", argv: ["legacy"], codeSignature: agySig),
             app: antigravity
         ))
 
-        // Cursor & VS Code
+        // Cursor & VS Code (valid Team IDs)
+        let cursorSig = CodeSignatureInfo(isValid: true, signingIdentifier: "com.todesktop.230313mzl4w4u92", teamIdentifier: "VDXQ22DGB9")
+        let vscodeSig = CodeSignatureInfo(isValid: true, signingIdentifier: "com.microsoft.VSCode", teamIdentifier: "UBF8T346G9")
         XCTAssertTrue(ProcessInspector.matches(
-            process: ProcessSnapshot(pid: 13, ppid: 1, bundleIdentifier: "com.todesktop.230313mzl4w4u92", executableName: "Cursor"),
+            process: ProcessSnapshot(pid: 13, ppid: 1, bundleIdentifier: "com.todesktop.230313mzl4w4u92", executableName: "Cursor", codeSignature: cursorSig),
             app: cursor
         ))
         XCTAssertTrue(ProcessInspector.matches(
-            process: ProcessSnapshot(pid: 14, ppid: 1, bundleIdentifier: "com.microsoft.VSCode", executableName: "Code"),
+            process: ProcessSnapshot(pid: 14, ppid: 1, bundleIdentifier: "com.microsoft.VSCode", executableName: "Code", codeSignature: vscodeSig),
             app: vscode
         ))
         // Unrelated Electron app must NOT match VS Code
@@ -125,5 +129,116 @@ final class DebugGateTests: XCTestCase {
         XCTAssertTrue(tracker.shouldLogSkip(pid: 42, now: t0))
         XCTAssertFalse(tracker.shouldLogSkip(pid: 42, now: t0.addingTimeInterval(5.0)))
         XCTAssertTrue(tracker.shouldLogSkip(pid: 42, now: t0.addingTimeInterval(15.1)))
+    }
+
+    func testCodeSignatureAndTeamIDVerification() {
+        let strictApp = ApprovedApp(
+            id: "test.signed",
+            name: "Signed Tool",
+            kind: .macApp,
+            bundleIdentifier: "com.example.tool",
+            processNames: ["Tool"],
+            teamIdentifier: "TEAM123456",
+            signingIdentifier: "com.example.tool",
+            requireValidSignature: true
+        )
+
+        // Spoofed/unsigned process claiming the exact bundle ID & name must fail
+        XCTAssertFalse(ProcessInspector.matches(
+            process: ProcessSnapshot(pid: 100, ppid: 1, bundleIdentifier: "com.example.tool", executableName: "Tool", codeSignature: nil),
+            app: strictApp
+        ))
+        XCTAssertFalse(ProcessInspector.matches(
+            process: ProcessSnapshot(
+                pid: 101, ppid: 1, bundleIdentifier: "com.example.tool", executableName: "Tool",
+                codeSignature: CodeSignatureInfo(isValid: false, signingIdentifier: "com.example.tool", teamIdentifier: "TEAM123456")
+            ),
+            app: strictApp
+        ))
+        // Wrong Team ID must fail
+        XCTAssertFalse(ProcessInspector.matches(
+            process: ProcessSnapshot(
+                pid: 102, ppid: 1, bundleIdentifier: "com.example.tool", executableName: "Tool",
+                codeSignature: CodeSignatureInfo(isValid: true, signingIdentifier: "com.example.tool", teamIdentifier: "EVIL999999")
+            ),
+            app: strictApp
+        ))
+        // Wrong signing ID must fail
+        XCTAssertFalse(ProcessInspector.matches(
+            process: ProcessSnapshot(
+                pid: 103, ppid: 1, bundleIdentifier: "com.example.tool", executableName: "Tool",
+                codeSignature: CodeSignatureInfo(isValid: true, signingIdentifier: "com.evil.impostor", teamIdentifier: "TEAM123456")
+            ),
+            app: strictApp
+        ))
+        // Valid signature + matching Team ID + matching signing ID must succeed
+        XCTAssertTrue(ProcessInspector.matches(
+            process: ProcessSnapshot(
+                pid: 104, ppid: 1, bundleIdentifier: "com.example.tool", executableName: "Tool",
+                codeSignature: CodeSignatureInfo(isValid: true, signingIdentifier: "com.example.tool", teamIdentifier: "TEAM123456")
+            ),
+            app: strictApp
+        ))
+    }
+
+    func testExpiringAllowlistEntry() {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let activeTool = ApprovedApp(
+            name: "Temp CLI",
+            kind: .cliTool,
+            processNames: ["playwright"],
+            expiresAt: now.addingTimeInterval(600)
+        )
+        let expiredTool = ApprovedApp(
+            name: "Expired CLI",
+            kind: .cliTool,
+            processNames: ["playwright"],
+            expiresAt: now.addingTimeInterval(-1)
+        )
+        let snapshot = ProcessSnapshot(pid: 200, ppid: 1, executableName: "playwright")
+
+        XCTAssertTrue(ProcessInspector.matches(process: snapshot, app: activeTool, now: now))
+        XCTAssertFalse(ProcessInspector.matches(process: snapshot, app: expiredTool, now: now))
+    }
+
+    func testBackwardCompatibleV1ConfigDecodeAndPresetBackfill() throws {
+        let v1JSON = """
+        {
+          "isEnabled": true,
+          "safetyMode": "strict",
+          "notificationsEnabled": false,
+          "approvedApps": [
+            {
+              "id": "builtin.antigravity",
+              "name": "Antigravity",
+              "kind": "macApp",
+              "bundleIdentifier": "com.google.antigravity",
+              "processNames": ["Antigravity", "agy"],
+              "argumentPatterns": [],
+              "isEnabled": false,
+              "isBuiltIn": true
+            }
+          ],
+          "approvedBrowsers": []
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: v1JSON)
+        XCTAssertFalse(decoded.requireActiveSocketPeer)
+        XCTAssertNil(decoded.armedUntil)
+
+        let merged = decoded.mergingMissingPresets()
+        let antigravity = merged.approvedApps.first { $0.id == "builtin.antigravity" }!
+        // Preserves user's toggle while backfilling Team ID & signature requirement
+        XCTAssertFalse(antigravity.isEnabled)
+        XCTAssertEqual(antigravity.teamIdentifier, "EQHXZ8M8AV")
+        XCTAssertTrue(antigravity.requireValidSignature)
+        XCTAssertEqual(merged.approvedApps.count, 5)
+        XCTAssertEqual(merged.approvedBrowsers.count, 6)
+    }
+
+    func testInspectOwnProcessSignature() {
+        let sig = ProcessInspector.inspectCodeSignature(pid: getpid())
+        XCTAssertNotNil(sig)
     }
 }

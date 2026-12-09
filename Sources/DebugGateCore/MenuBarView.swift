@@ -105,6 +105,27 @@ public struct MenuBarView: View {
             )
             .toggleStyle(.switch)
 
+            HStack(spacing: 6) {
+                Text("Arm:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("15m") { store.arm(for: 15 * 60) }
+                Button("1h") { store.arm(for: 60 * 60) }
+                Button("4h") { store.arm(for: 4 * 60 * 60) }
+                Button("Always") { store.arm(for: nil) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+
+            if store.config.isEnabled, let until = store.config.armedUntil {
+                HStack(spacing: 4) {
+                    Image(systemName: "timer")
+                    Text("Auto-pauses at \(until, style: .time)")
+                }
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            }
+
             Toggle(
                 "Launch at Login",
                 isOn: Binding(
