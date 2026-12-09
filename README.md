@@ -41,7 +41,7 @@ A lightweight macOS 13+ menu-bar app (`LSUIElement = true`, no Dock icon) that s
 | [`Tests/DebugGateTests/DebugGateTests.swift`](Tests/DebugGateTests/DebugGateTests.swift) | XCTest suite covering presets, port parsing, `lsof` parsing, process matching, `AXWebArea` guard, and debouncing |
 | [`scripts/generate-icon.swift`](scripts/generate-icon.swift) | Headless CoreGraphics + ImageIO iconset renderer (16px to 1024px) |
 | [`scripts/build-release.sh`](scripts/build-release.sh) | Builds `x86_64` + `arm64`, merges via `lipo`, generates `Info.plist` + `.icns`, signs, and creates 3 DMGs + `SHA256SUMS.txt` |
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Automated `macos-15` GitHub Release workflow triggered on `v*` tags |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Automated `macos-26-intel` GitHub Release workflow triggered on `v*` tags |
 
 ## Installation (DMG)
 
@@ -80,7 +80,7 @@ DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" ./scripts/build-rele
 
 ## Publishing a Release
 
-Tagging `v*` triggers `.github/workflows/release.yml` on `macos-15`, which builds all three DMGs plus `SHA256SUMS.txt` and attaches them to the GitHub Release:
+Tagging `v*` triggers `.github/workflows/release.yml` on `macos-26-intel`, which builds all three DMGs plus `SHA256SUMS.txt` and attaches them to the GitHub Release:
 
 ```bash
 git tag v0.1.0
